@@ -2,6 +2,8 @@
 
 A PlayStation 2 emulator written from scratch in C++17, with a native Win32 GUI.
 
+**Download a build:** [Releases](https://github.com/Blazar118/vespera/releases) - Windows x64 binary, bring your own BIOS.
+
 **Status: work in progress (pre-alpha).** It loads a PS2 disc image, boots the
 EE/IOP cores and runs the built-in BIOS-side code, but it **cannot play games
 yet** - the SIF/DMA/interrupt path between EE and IOP is still incomplete, so a
