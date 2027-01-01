@@ -1,0 +1,32 @@
+# build output
+build/
+*.o
+*.exe
+*.dll
+*.a
+*.so
+
+# never commit these (legal + privacy)
+bios/
+*.bin
+*.iso
+*.img
+*.cue
+*.mc2
+*.ps2
+third_party/
+
+# logs, dumps, screenshots
+*.log
+out*.txt
+mem_*.txt
+shots/
+*.png
+
+# local editor/OS files
+.vs/
+.vscode/
+.idea/
+*.bak
+Thumbs.db
+desktop.ini

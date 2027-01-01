@@ -1,0 +1,37 @@
+// VESPERA 资源脚本：版本信息 + 应用程序清单（DPI 感知）
+#include <windows.h>
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK 0x3fL
+#ifdef _DEBUG
+ FILEFLAGS 0x1L
+#else
+ FILEFLAGS 0x0L
+#endif
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "VESPERA Project"
+            VALUE "FileDescription", "VESPERA - PlayStation 2 Emulator"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "Vespera"
+            VALUE "OriginalFilename", "Vespera.exe"
+            VALUE "ProductName", "VESPERA"
+            VALUE "ProductVersion", "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+
+// 启用 Per-Monitor DPI 感知，避免高分屏上画面发虚
+1 24 "manifest.xml"
