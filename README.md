@@ -22,6 +22,11 @@ retail disc does not reach its first rendered frame. Progress is tracked in
   downloaded 8 MB card image (`.ps2` / `.mc2` / `.mcd`), keeping the old card as
   `.bak`; File -> Export current memory card... writes the card out again
 - Win32 GUI: window, menus, log pane, F9 minigame easter egg
+- Cheat codes (.pnach): Control -> Import cheat file... reads PCSX2-style text
+  patches (`patch=1,EE,ADDR,word,VALUE`), writes them into EE main RAM every
+  frame, and reloads the file on the next start; toggle and clear from the same
+  menu. Joker/conditional codes, IOP codes and Action Replay MAX (`.max`)
+  containers are not supported
 - Fast boot: parses `SYSTEM.CNF` + ELF and jumps straight to the game entry
 
 ## What does not work yet

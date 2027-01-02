@@ -91,4 +91,41 @@ bool file_exists_utf8(const std::string& path) {
     return false;
 }
 
+// List regular files in `dir` whose name ends with `ext` (e.g. ".pnach").
+// `ext` is matched case-insensitively; pass "" to list every file.
+std::vector<std::string> list_files_utf8(const std::string& dir, const std::string& ext) {
+    std::vector<std::string> out;
+#if defined(_WIN32)
+    std::wstring pattern = utf8_to_wide(dir);
+    if (pattern.empty()) return out;
+    if (pattern.back() != L'\\' && pattern.back() != L'/') pattern += L'\\';
+    pattern += L'*';
+
+    std::wstring wext = utf8_to_wide(ext);
+    for (auto& c : wext) c = static_cast<wchar_t>(::towlower(c));
+
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return out;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        std::wstring name = fd.cFileName;
+        if (!wext.empty()) {
+            if (name.size() < wext.size()) continue;
+            std::wstring tail = name.substr(name.size() - wext.size());
+            for (auto& c : tail) c = static_cast<wchar_t>(::towlower(c));
+            if (tail != wext) continue;
+        }
+        std::string full = dir;
+        if (!full.empty() && full.back() != '\\' && full.back() != '/') full += '\\';
+        full += wide_to_utf8(name);
+        out.push_back(full);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+#else
+    (void)dir; (void)ext;
+#endif
+    return out;
+}
+
 } // namespace vsr

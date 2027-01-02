@@ -74,11 +74,16 @@ bool MainWindow::create(HINSTANCE hInst, const std::string& iso_arg, Emulator* e
     AppendMenuW(hMenu_, MF_POPUP, reinterpret_cast<UINT_PTR>(fileMenu), L"文件(&F)");
 
     HMENU ctrlMenu = CreatePopupMenu();
+    hCtrlMenu_ = ctrlMenu;
     AppendMenuW(ctrlMenu, MF_STRING, IDM_MINIGAME, L"玩内置小游戏(&G)\tF9");
     AppendMenuW(ctrlMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(ctrlMenu, MF_STRING, IDM_PAUSE, L"暂停 / 继续(&P)\tSpace");
     AppendMenuW(ctrlMenu, MF_STRING, IDM_RESET, L"重置(&R)\tF5");
     AppendMenuW(ctrlMenu, MF_STRING, IDM_KEYMAP, L"按键设置(&K)...");
+    AppendMenuW(ctrlMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(ctrlMenu, MF_STRING, IDM_CHEAT_IMPORT, L"导入金手指 .pnach(&I)...");
+    AppendMenuW(ctrlMenu, MF_STRING, IDM_CHEAT_TOGGLE, L"使用金手指(&H)");
+    AppendMenuW(ctrlMenu, MF_STRING, IDM_CHEAT_CLEAR, L"清空金手指(&X)");
     AppendMenuW(hMenu_, MF_POPUP, reinterpret_cast<UINT_PTR>(ctrlMenu), L"控制(&C)");
 
     HMENU viewMenu = CreatePopupMenu();
@@ -123,6 +128,14 @@ bool MainWindow::create(HINSTANCE hInst, const std::string& iso_arg, Emulator* e
     });
 
     init_audio();
+
+    // 金手指菜单状态：启动时自动装回的竞态已由 Emulator::init 处理，这里只回显
+    if (hCtrlMenu_) {
+        const bool on = emu_->cheats_enabled() && emu_->cheat_count() > 0;
+        CheckMenuItem(hCtrlMenu_, IDM_CHEAT_TOGGLE, MF_BYCOMMAND | (on ? MF_CHECKED : MF_UNCHECKED));
+        EnableMenuItem(hCtrlMenu_, IDM_CHEAT_CLEAR,
+                       MF_BYCOMMAND | (emu_->cheat_count() > 0 ? MF_ENABLED : MF_GRAYED));
+    }
 
     // 命令行 ISO（双击关联进来的）
     if (!iso_arg_.empty()) open_iso(iso_arg_);
@@ -404,6 +417,15 @@ void MainWindow::on_command(WPARAM wp) {
         break;
     case IDM_MC_DIR:
         open_memcard_folder();
+        break;
+    case IDM_CHEAT_IMPORT:
+        import_cheat_dialog();
+        break;
+    case IDM_CHEAT_TOGGLE:
+        toggle_cheats();
+        break;
+    case IDM_CHEAT_CLEAR:
+        clear_cheats();
         break;
     case IDM_MINIGAME:
         if (mg_running_.load()) stop_minigame();
@@ -997,6 +1019,97 @@ void MainWindow::open_memcard_folder() {
     } else {
         VSR_INFO(GUI, "打开记忆卡目录: %s", dir.c_str());
     }
+}
+
+// =============================================================================
+//  金手指（.pnach 作弊码）
+//    导入后把码写进 EE 主内存，每帧重写一次 => 一直生效。
+// =============================================================================
+void MainWindow::import_cheat_dialog() {
+    if (!emu_) return;
+
+    OPENFILENAMEW ofn{};
+    wchar_t buf[MAX_PATH] = {0};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner   = hwnd_;
+    ofn.lpstrFilter = L"金手指文件 (*.pnach)\0*.pnach\0文本文件 (*.txt)\0*.txt\0所有文件 (*.*)\0*.*\0\0";
+    ofn.lpstrFile   = buf;
+    ofn.nMaxFile    = MAX_PATH;
+    ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    ofn.lpstrTitle  = L"选择金手指文件（PCSX2 的 .pnach）";
+    if (!GetOpenFileNameW(&ofn)) return;
+
+    const std::string src = wide_to_utf8(buf);
+    std::string err;
+    if (!emu_->import_cheats(src, &err)) {
+        const std::string msg = "导入失败。\n\n原因：" + err +
+            "\n\n支持 PCSX2 的 .pnach\n文本格式，例如：\n"
+            "patch=1,EE,204A5F70,\nword,000F423F\n\n"
+            "条件码(joker)和\n.max 加密格式暂不支持。";
+        MessageBoxW(hwnd_, W(msg).c_str(), L"VESPERA — 金手指导入失败", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    if (hCtrlMenu_) {
+        CheckMenuItem(hCtrlMenu_, IDM_CHEAT_TOGGLE, MF_BYCOMMAND | MF_CHECKED);
+        EnableMenuItem(hCtrlMenu_, IDM_CHEAT_CLEAR, MF_BYCOMMAND | MF_ENABLED);
+    }
+
+    char num[64];
+    std::snprintf(num, sizeof(num), "%u", emu_->cheat_count());
+    std::string ok = "金手指已导入并开启。\n\n";
+    if (!emu_->cheat_title().empty())
+        ok += "游戏名：\n" + wrap_path(emu_->cheat_title()) + "\n\n";
+    ok += std::string("生效条数：") + num + "\n\n"
+          "码已经写进模拟器内存，\n每帧都会重新写一次。\n"
+          "下次启动会自动装回来。";
+    MessageBoxW(hwnd_, W(ok).c_str(), L"VESPERA — 金手指已导入", MB_OK | MB_ICONINFORMATION);
+}
+
+void MainWindow::toggle_cheats() {
+    if (!emu_) return;
+    if (emu_->cheat_count() == 0) {
+        MessageBoxW(hwnd_,
+            L"还没有金手指文件。\n\n"
+            L"先用「控制 →\n"
+            L"导入金手指 .pnach」\n"
+            L"导入一个，\n"
+            L"再回来开关。",
+            L"VESPERA — 金手指", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    const bool on = !emu_->cheats_enabled();
+    emu_->set_cheats_enabled(on);
+    if (hCtrlMenu_)
+        CheckMenuItem(hCtrlMenu_, IDM_CHEAT_TOGGLE,
+                      MF_BYCOMMAND | (on ? MF_CHECKED : MF_UNCHECKED));
+
+    char num[64];
+    std::snprintf(num, sizeof(num), "%u", emu_->cheat_count());
+    std::string msg = on ? "金手指已开启。\n\n条数：" : "金手指已关闭。\n\n条数：";
+    msg += num;
+    MessageBoxW(hwnd_, W(msg).c_str(),
+                L"VESPERA — 金手指", MB_OK | MB_ICONINFORMATION);
+}
+
+void MainWindow::clear_cheats() {
+    if (!emu_) return;
+    if (emu_->cheat_count() == 0) return;
+    const int r = MessageBoxW(hwnd_,
+        L"清空当前金手指？\n\n"
+        L"内存里的码会消失，\n"
+        L"下次启动不再自动加载。\n"
+        L"（data\\cheats\\ 里的\n"
+        L"文件不会删）",
+        L"VESPERA — 清空金手指",
+        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+    if (r != IDYES) return;
+    emu_->clear_cheats();
+    if (hCtrlMenu_) {
+        CheckMenuItem(hCtrlMenu_, IDM_CHEAT_TOGGLE, MF_BYCOMMAND | MF_UNCHECKED);
+        EnableMenuItem(hCtrlMenu_, IDM_CHEAT_CLEAR, MF_BYCOMMAND | MF_GRAYED);
+    }
+    VSR_INFO(GUI, "金手指已清空");
 }
 
 void MainWindow::destroy() {

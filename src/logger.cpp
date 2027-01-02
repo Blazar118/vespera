@@ -27,6 +27,7 @@ const char* log_module_name(LogModule m) {
         case LogModule::MEMCARD:  return "MC ";
         case LogModule::BIOS:     return "BIO";
         case LogModule::ISOFS:    return "ISO";
+        case LogModule::CHEATS:   return "CHT";
         case LogModule::GUI:      return "GUI";
         default:                  return "???";
     }

@@ -104,6 +104,9 @@ bool Emulator::init(const std::string& exe_dir, const std::string& iso_arg) {
     // 启用 PC 热点采样（诊断游戏卡在哪）
     ee_->enable_pc_sampling(true);
 
+    // 4c) 金手指：装回上次导入的 .pnach（开关状态记在 data\cheats\enabled.txt）
+    auto_load_cheats();
+
     // 5) ISO（命令行 / 双击 / 拖放）
     if (!iso_arg.empty()) iso_path_ = iso_arg;
 
@@ -155,6 +158,8 @@ bool Emulator::fast_boot() {
         return false;
     }
     VSR_INFO(BIOS, "快速启动生效: EE 已跳到游戏 ELF 入口");
+    cheats_applied_once_ = false;    // 重新装载后立刻重写一次作弊值
+    reapply_cheats();
     return true;
 }
 
@@ -219,6 +224,9 @@ void Emulator::run_frame() {
     const u64 ee_cycles = cfg_.pal_mode ? EE_CYCLES_PER_FRAME_PAL
                                         : EE_CYCLES_PER_FRAME_NTSC;
     const u64 iop_cycles = ee_cycles / 8;
+
+    // 0) 金手指：每帧开头把作弊值写回 EE 主内存（一直生效）
+    reapply_cheats();
 
     // 1) EE 主 CPU（解释执行 MIPS，内部自行按指令推进周期）
     // Split the frame into VBlank-sized chunks and latch INTC bit 2 at every
@@ -436,6 +444,105 @@ bool Emulator::export_memcard(int slot, const std::string& dst, std::string* err
     if (!copy_file_bytes(src, dst, err)) return false;
     VSR_INFO(MEMCARD, "导出记忆卡: %s -> %s", src.c_str(), dst.c_str());
     return true;
+}
+
+// =============================================================================
+//  金手指（.pnach 作弊码）
+// =============================================================================
+static void write_text_file(const std::string& path, const std::string& text) {
+    std::FILE* f = fopen_utf8(path, "wb");
+    if (!f) return;
+    std::fwrite(text.data(), 1, text.size(), f);
+    std::fclose(f);
+}
+
+void Emulator::reapply_cheats() {
+    if (!cheats_on_ || cheats_.empty() || !ee_) return;
+    const CheatApplyResult r = cheats_.apply(*ee_);
+    if (!cheats_applied_once_) {
+        cheats_applied_once_ = true;
+        VSR_INFO(CHEATS, "金手指生效: 文件=%s 条数=%u 写入=%u 跳过=%u 回读不符=%u",
+                 cheats_.path().c_str(), static_cast<unsigned>(cheats_.total()),
+                 r.written, r.skipped, r.mismatch);
+    }
+}
+
+bool Emulator::import_cheats(const std::string& src, std::string* err) {
+    Cheats probe;
+    if (!probe.load_pnach(src, err)) return false;
+
+    // 拷进 data\cheats\ 方便下次自动装回
+    const std::string dir = cheats_dir();
+    create_dir_utf8(dir);
+    std::string name = src;
+    const size_t slash = name.find_last_of("\\/");
+    if (slash != std::string::npos) name = name.substr(slash + 1);
+    if (name.empty()) name = "imported.pnach";
+    const std::string dst = dir + name;
+
+    std::string e2;
+    if (!copy_file_bytes(src, dst, &e2)) {
+        if (err) *err = e2;
+        return false;
+    }
+    if (!cheats_.load_pnach(dst, err)) {
+        if (err) *err = "复制后读取失败";
+        return false;
+    }
+    cheats_on_ = true;
+    cheats_applied_once_ = false;
+    write_text_file(dir + "enabled.txt", "1\n");
+    reapply_cheats();
+    VSR_INFO(CHEATS, "已导入金手指: %s (%u 条)", dst.c_str(),
+             static_cast<unsigned>(cheats_.total()));
+    return true;
+}
+
+void Emulator::auto_load_cheats() {
+    const std::string dir = cheats_dir();
+    create_dir_utf8(dir);
+
+    int flag = -1;   // -1 = 没有标记文件
+    {
+        std::FILE* f = fopen_utf8(dir + "enabled.txt", "rb");
+        if (f) {
+            char c = 0;
+            if (std::fread(&c, 1, 1, f) == 1) flag = (c == '1') ? 1 : 0;
+            std::fclose(f);
+        }
+    }
+
+    const std::vector<std::string> files = list_files_utf8(dir, ".pnach");
+    if (files.empty()) return;
+
+    std::string err;
+    if (!cheats_.load_pnach(files.front(), &err)) {
+        VSR_WARN(CHEATS, "自动装回金手指失败: %s (%s)", files.front().c_str(), err.c_str());
+        return;
+    }
+    cheats_on_ = (flag != 0);        // 有文件且没被关掉就默认开
+    cheats_applied_once_ = false;
+    VSR_INFO(CHEATS, "自动装回金手指: %s 条数=%u 开关=%s",
+             files.front().c_str(), static_cast<unsigned>(cheats_.total()),
+             cheats_on_ ? "开" : "关");
+}
+
+void Emulator::set_cheats_enabled(bool on) {
+    cheats_on_ = on;
+    cheats_applied_once_ = false;
+    create_dir_utf8(cheats_dir());
+    write_text_file(cheats_dir() + "enabled.txt", on ? "1\n" : "0\n");
+    VSR_INFO(CHEATS, "金手指开关: %s (条数=%u)", on ? "开" : "关",
+             static_cast<unsigned>(cheats_.total()));
+    if (on) reapply_cheats();
+}
+
+void Emulator::clear_cheats() {
+    cheats_.clear();
+    cheats_on_ = false;
+    cheats_applied_once_ = false;
+    write_text_file(cheats_dir() + "enabled.txt", "0\n");
+    VSR_INFO(CHEATS, "金手指已清空");
 }
 
 // =============================================================================

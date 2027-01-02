@@ -18,6 +18,7 @@
 
 #include "vsr/common.h"
 #include <string>
+#include <vector>
 #include <cstdio>
 
 namespace vsr {
@@ -34,5 +35,9 @@ bool create_dir_utf8(const std::string& path);
 
 // 判断文件是否存在（UTF-8 路径）
 bool file_exists_utf8(const std::string& path);
+
+// 列出目录里的文件（UTF-8 路径，返回完整路径）
+// ext 只保留该后缀的文件（不区分大小写，如 ".pnach"；传空串表示全部）
+std::vector<std::string> list_files_utf8(const std::string& dir, const std::string& ext = "");
 
 } // namespace vsr

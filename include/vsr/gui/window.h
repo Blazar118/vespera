@@ -110,6 +110,10 @@ private:
     void import_memcard_dialog();
     void export_memcard_dialog();
     void open_memcard_folder();
+    // Cheat codes (.pnach): import / toggle / clear, all menu driven.
+    void import_cheat_dialog();
+    void toggle_cheats();
+    void clear_cheats();
     void show_keymap_dialog();                  // 「控制 → 按键设置」对话框
     static LRESULT CALLBACK KeyMapProc(HWND, UINT, WPARAM, LPARAM);
     void keymap_rebuild_list(HWND hList);       // 刷新列表内容
@@ -122,6 +126,7 @@ private:
     HWND hLog_  = nullptr;      // 日志 Edit 控件
     HWND hStat_ = nullptr;      // 状态栏
     HMENU hMenu_= nullptr;
+    HMENU hCtrlMenu_ = nullptr;  // 控制菜单（给金手指勾选标记用）
     Emulator* emu_ = nullptr;
 
     // 最新帧（跨线程共享）
@@ -175,7 +180,9 @@ private:
                           IDM_KEYMAP = 1009, IDM_UNASSOC = 1010,
                           IDM_MINIGAME = 1011, IDM_BIOS = 1012,
                           IDM_BIOS_DIR = 1013, IDM_MC_IMPORT = 1014,
-                          IDM_MC_EXPORT = 1015, IDM_MC_DIR = 1016;
+                          IDM_MC_EXPORT = 1015, IDM_MC_DIR = 1016,
+                          IDM_CHEAT_TOGGLE = 1017, IDM_CHEAT_IMPORT = 1018,
+                          IDM_CHEAT_CLEAR = 1019;
 
     // 按键设置对话框的控件 ID
     static constexpr int IDC_KM_LIST    = 2001;

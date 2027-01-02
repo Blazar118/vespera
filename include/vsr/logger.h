@@ -22,7 +22,7 @@ namespace vsr {
 // 模块标签 —— 日志行前缀
 enum class LogModule : int {
     General = 0,
-    EE, VU, GS, IOP, SPU2, CDVD, PAD, MEMCARD, BIOS, ISOFS, GUI, COUNT
+    EE, VU, GS, IOP, SPU2, CDVD, PAD, MEMCARD, BIOS, ISOFS, CHEATS, GUI, COUNT
 };
 
 const char* log_module_name(LogModule m);

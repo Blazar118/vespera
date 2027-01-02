@@ -30,6 +30,7 @@
 
 #include "vsr/common.h"
 #include "vsr/config.h"
+#include "vsr/cheats.h"
 #include <string>
 #include <thread>
 #include <atomic>
@@ -69,6 +70,18 @@ public:
     // Copy card <slot> out to a file (export / share a save).
     bool export_memcard(int slot, const std::string& dst, std::string* err);
     std::string memcard_path(int slot) const;
+
+    // ---- 金手指（.pnach 作弊码） ----
+    // 导入一个 .pnach：文件会被拷进 <exe>\data\cheats\ 并立即生效
+    bool import_cheats(const std::string& src, std::string* err);
+    // 启动时自动装回上次导入的 .pnach（enabled 标记存在时）
+    void auto_load_cheats();
+    void set_cheats_enabled(bool on);
+    bool cheats_enabled() const { return cheats_on_; }
+    u32  cheat_count() const { return static_cast<u32>(cheats_.total()); }
+    void clear_cheats();
+    const std::string& cheat_title() const { return cheats_.title(); }
+    std::string cheats_dir() const { return cfg_.data_dir + "cheats\\"; }
     // 快速启动（BIOS 与 ISO 就绪后，把游戏 ELF 载入并改写 EE 的 PC）。
     // 由 start() 自动调用；headless 之类的无线程场景也可单独调用。
     bool fast_boot();
@@ -132,6 +145,12 @@ private:
 
     Config       cfg_;
     std::string  iso_path_;
+
+    // ---- 金手指（.pnach 作弊码） ----
+    bool   cheats_on_ = false;
+    bool   cheats_applied_once_ = false;
+    Cheats cheats_;
+    void   reapply_cheats();
 
     std::thread  thread_;
     std::atomic<bool> running_{false};
