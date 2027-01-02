@@ -1,17 +1,16 @@
 # =============================================================================
-#  VESPERA PS2 模拟器 —— CMake 构建脚本
-#  文件: CMakeLists.txt
+#  VESPERA PS2 emulator - CMake build script
+#  Targets Windows (MinGW-w64 or MSVC).
 #
-#  目标平台：Windows（MinGW-w64 / MSVC 均可）
-#  构建方式：
-#    cmake -S . -B build -G "MinGW Makefiles"   (或 -G "Visual Studio 17 2022")
+#  Build:
+#    cmake -S . -B build -G "MinGW Makefiles"
 #    cmake --build build -j
-#   产物：build/bin/Vespera.exe
+#    output: build/bin/Vespera.exe
 #
-#  可选开关：
-#    -DVSR_CONSOLE=ON   额外编一个无窗口的自检程序 VesperaConsole.exe
-#    -DVSR_TRACE=ON     全局打开 Trace 日志（很慢，仅排错）
-#    -DVSR_USE_PCSX2=ON 启用 PCSX2 核心技术 (GSdx + dynarec)
+#  Options:
+#    -DVSR_CONSOLE=ON   also build a windowless self-test app (VesperaConsole.exe)
+#    -DVSR_TRACE=ON     enable global trace logging (very slow, debugging only)
+#    -DVSR_LTO=ON       enable link-time optimization (toolchain must support it)
 # =============================================================================
 cmake_minimum_required(VERSION 3.16)
 project(Vespera VERSION 1.0.0 LANGUAGES CXX)
@@ -20,30 +19,24 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# 默认 Release（模拟器对性能敏感）
+# Release by default (an emulator is performance sensitive)
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-# 输出目录统一
+# Unified output directory
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/bin)
 
 include_directories(${CMAKE_SOURCE_DIR}/include)
 
-# =============================================================================
-# 选项：启用 PCSX2 核心技术 (GSdx + dynarec) - 暂时禁用，避免依赖问题
-# =============================================================================
-option(VSR_USE_PCSX2 "Enable PCSX2 core (GSdx + EE/VU dynarec)" OFF)
 option(VSR_TRACE "Enable trace logging (slow)" OFF)
 option(VSR_CONSOLE "Build console test app" OFF)
 option(VSR_LTO "Enable LTO (if toolchain supports)" OFF)
 
-message(STATUS "PCSX2 core integration disabled (VSR_USE_PCSX2=OFF). Using built-in software renderer and interpreter.")
-
 # =============================================================================
-# 核心仿真库（纯 C++17，不含任何 Windows API，可单独用于单元测试）
+# Core emulation library (plain C++17, no Windows API, unit-testable on its own)
 # =============================================================================
 set(VSR_CORE_SOURCES
     src/platform.cpp
@@ -53,6 +46,14 @@ set(VSR_CORE_SOURCES
     src/vu.cpp
     src/gs.cpp
     src/iop.cpp
+    src/iop_thread.cpp
+    src/iop_mod.cpp
+    src/sif_iop.cpp
+    src/iop_rtfs.cpp
+    src/iop_fileio.cpp
+    src/iop_cdvd.cpp
+    src/iop_misc.cpp
+    src/gs_dma.cpp
     src/spu2.cpp
     src/cdvd.cpp
     src/isofs.cpp
@@ -74,7 +75,7 @@ target_compile_definitions(vsr_core PRIVATE
 )
 
 # =============================================================================
-# GUI 可执行程序
+# GUI executable
 # =============================================================================
 if(WIN32)
     add_executable(Vespera WIN32
@@ -89,12 +90,12 @@ if(WIN32)
         OUTPUT_NAME "Vespera"
         WIN32_EXECUTABLE TRUE)
 else()
-    # 非 Windows 只编核心库（便于 CI 做语法检查）
-    message(STATUS "非 Windows 平台：仅构建核心库")
+    # Non-Windows: build the core library only (useful for a syntax check in CI)
+    message(STATUS "Non-Windows platform: core library only")
 endif()
 
 # -----------------------------------------------------------------------------
-# 控制台自检程序（可选）
+# Optional console self-test app
 # -----------------------------------------------------------------------------
 if(VSR_CONSOLE AND WIN32)
     add_executable(VesperaConsole src/gui/main.cpp)
@@ -104,16 +105,16 @@ if(VSR_CONSOLE AND WIN32)
 endif()
 
 # -----------------------------------------------------------------------------
-# 编译选项
+# Compile options
 # -----------------------------------------------------------------------------
 if(MSVC)
     target_compile_options(vsr_core PRIVATE /W3 /O2 /fp:fast /DNDEBUG)
     target_link_options(Vespera PRIVATE /LTCG)
 else()
-    # 【性能】解释器对编译优化极敏感：-O3 比 -O2 明显更快。
-    # -DNDEBUG 关闭断言；-ffast-math 让浮点光栅走更快路径。
-    # 注意：部分便携 MinGW 发行版未编入 LTO 插件，故不强制 -flto；
-    # 若工具链支持，可用 -DVSR_LTO=ON 打开。
+    # The interpreter is very sensitive to the optimization level: -O3 beats
+    # -O2 by a wide margin. -DNDEBUG drops asserts; -ffast-math speeds up the
+    # software rasterizer's float paths. -flto stays optional because some
+    # portable MinGW builds ship without the LTO plugin.
     target_compile_options(vsr_core PRIVATE
         -O3 -DNDEBUG -ffast-math -fno-strict-aliasing
         -fomit-frame-pointer -funroll-loops
@@ -126,18 +127,18 @@ else()
     endif()
 endif()
 
-# VSR_TRACE=ON 时才把逐指令日志编译进来（默认关闭，热路径零开销）
+# Per-instruction logging is compiled in only with VSR_TRACE=ON (zero cost by default)
 if(VSR_TRACE)
     target_compile_definitions(vsr_core PUBLIC VSR_ENABLE_TRACE)
-    message(STATUS "VSR_TRACE=ON: 逐指令日志已开启（速度会很慢）")
+    message(STATUS "VSR_TRACE=ON: per-instruction logging enabled (slow)")
 endif()
 
 # -----------------------------------------------------------------------------
-# 安装 / 打包
+# Install / packaging
 # -----------------------------------------------------------------------------
 install(TARGETS Vespera RUNTIME DESTINATION .)
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/docs/ DESTINATION docs)
 install(DIRECTORY DESTINATION bios)
 install(DIRECTORY DESTINATION memcards)
 
-message(STATUS "VESPERA 配置完成: ${CMAKE_BUILD_TYPE}, 输出 -> ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+message(STATUS "VESPERA configured: ${CMAKE_BUILD_TYPE}, output -> ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")

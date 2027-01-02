@@ -15,6 +15,7 @@
 #include "vsr/spu2.h"
 #include "vsr/pad.h"
 #include "vsr/memcard.h"
+#include "vsr/isofs.h"
 #include "vsr/logger.h"
 #include <cstring>
 #include <cstdio>
@@ -815,6 +816,168 @@ bool IOP::sif_process_rpc() {
         }
     }
     return true;
+}
+
+// =============================================================================
+//  load_boot_modules() —— map IOPRP300.IMG into IOP RAM
+//    The package is a BIOS-style romdir image:
+//      record (16 bytes) = char name[10]; u16 extinfo_size; u32 size
+//      payloads follow the table, 16-byte aligned, in record order
+//    Every real payload is a PS2 IRX = ELF32 little-endian MIPS. Segments are
+//    placed so the module stays position independent: the lowest PT_LOAD vaddr
+//    becomes the module base, everything else keeps its relative offset. BSS is
+//    produced by zeroing the whole image before the file bytes are copied in.
+// =============================================================================
+u32 IOP::load_boot_modules(ISOFileSystem& iso) {
+    ISOFileEntry file;
+    if (!iso.find("IOPRP300.IMG", file) || file.size == 0) {
+        VSR_WARN(IOP, "IOPRP300.IMG not found on the disc");
+        return 0;
+    }
+    std::vector<u8> img(file.size, 0);
+    const u32 got = iso.read_file("IOPRP300.IMG", img.data(), file.size);
+    if (got < 0x200) {
+        VSR_WARN(IOP, "IOPRP300.IMG unreadable (got %u of %u bytes)", got, file.size);
+        return 0;
+    }
+    img.resize(got);
+
+    struct RomEntry { char name[11]; u32 size; };
+    std::vector<RomEntry> entries;
+    u32 table_end = 0;
+    for (u32 rec = 0; rec + 16 <= 0x400; rec += 16) {
+        if (img[rec] == 0) break;
+        RomEntry ent{};
+        std::memcpy(ent.name, img.data() + rec, 10);
+        for (int i = 9; i >= 0; --i) {
+            if (ent.name[i] == ' ' || ent.name[i] == 0) ent.name[i] = 0;
+            else break;
+        }
+        ent.size = read_le32(img.data() + rec + 12);
+        entries.push_back(ent);
+        table_end = rec + 16;
+    }
+    if (entries.empty()) {
+        VSR_WARN(IOP, "IOPRP300.IMG romdir table is empty");
+        return 0;
+    }
+
+    u32 data_off = (table_end + 15u) & ~15u;
+    u32 mapped = 0;
+    u32 prev_end = data_off;
+    for (const RomEntry& ent : entries) {
+        const u32 off = data_off;
+        data_off = (data_off + ent.size + 15u) & ~15u;
+        if (ent.size == 0 || off >= img.size()) continue;
+        // The recorded sizes drift from the real payload layout (non IRX records
+        // carry padding), so locate the ELF header by scanning: the payload of a
+        // module sits a little before the accumulated offset.
+        u32 elf_off = 0;
+        for (u32 back = 0; back <= 0x600; ++back) {
+            if (off < back) break;
+            const u32 cand = off - back;
+            if (cand < prev_end) break;
+            if (cand + 0x34 <= img.size() && std::memcmp(img.data() + cand, "\x7F" "ELF", 4) == 0) {
+                elf_off = cand;
+                break;
+            }
+        }
+        if (elf_off == 0) {
+            VSR_INFO(IOP, "IOPRP entry %-9s off=0x%05X size=%u is not an IRX, skipped",
+                     ent.name, off, ent.size);
+            continue;
+        }
+        const u8* p = img.data() + elf_off;
+        const u32 elf_len = img.size() - elf_off;
+        if (elf_len < 0x34) continue;
+        prev_end = elf_off;
+        const u32 entry_vaddr = read_le32(p + 0x18);
+        const u32 phoff = read_le32(p + 0x1C);
+        const u16 phentsize = static_cast<u16>(p[0x2A] | (p[0x2B] << 8));
+        const u16 phnum = static_cast<u16>(p[0x2C] | (p[0x2D] << 8));
+        if (phentsize < 32 || phnum == 0 || phoff + phnum * phentsize > elf_len) {
+            VSR_WARN(IOP, "IOPRP entry %s has a malformed ELF header", ent.name);
+            continue;
+        }
+        u32 min_vaddr = 0xFFFFFFFFu, max_end = 0;
+        for (u16 i = 0; i < phnum; ++i) {
+            const u8* ph = p + phoff + i * phentsize;
+            if (read_le32(ph) != 1u) continue;            // PT_LOAD only
+            const u32 v = read_le32(ph + 8), ms = read_le32(ph + 20);
+            if (v < min_vaddr) min_vaddr = v;
+            if (v + ms > max_end) max_end = v + ms;
+        }
+        if (min_vaddr == 0xFFFFFFFFu) {
+            VSR_WARN(IOP, "IOPRP entry %s has no PT_LOAD segment", ent.name);
+            continue;
+        }
+        const u32 total = (max_end - min_vaddr + 15u) & ~15u;
+        const u32 base = next_iop_alloc_;
+        if (base + total > IOP_RAM_SIZE) {
+            VSR_ERROR(IOP, "IOP RAM exhausted at module %s (need 0x%X at 0x%06X)",
+                      ent.name, total, base);
+            continue;
+        }
+        for (u32 i = 0; i < total; ++i) bus_->iop_write8(base + i, 0);
+        for (u16 i = 0; i < phnum; ++i) {
+            const u8* ph = p + phoff + i * phentsize;
+            if (read_le32(ph) != 1u) continue;
+            const u32 poff = read_le32(ph + 4);
+            const u32 v = read_le32(ph + 8);
+            const u32 fs = read_le32(ph + 16);
+            if (poff + fs > elf_len) continue;
+            for (u32 b = 0; b < fs; ++b)
+                bus_->iop_write8(base + (v - min_vaddr) + b, p[poff + b]);
+        }
+        next_iop_alloc_ = base + total;
+
+        // IRX modules are linked at vaddr 0, so every REL entry that points inside
+        // the module must get the load base added to the stored word (SHT_REL,
+        // MIPS style; symbol index 0 means a local, self-relative reference).
+        u32 relocs = 0;
+        const u32 shoff = read_le32(p + 0x20);
+        const u16 shent = static_cast<u16>(p[0x2E] | (p[0x2F] << 8));
+        const u16 shnum = static_cast<u16>(p[0x30] | (p[0x31] << 8));
+        if (shoff && shent >= 40) {
+            for (u16 s = 0; s < shnum; ++s) {
+                const u32 sh = shoff + s * shent;
+                if (sh + 40 > elf_len) break;
+                if (read_le32(p + sh + 4) != 9u) continue;        // SHT_REL
+                const u32 r_table = read_le32(p + sh + 16);
+                const u32 r_bytes = read_le32(p + sh + 20);
+                if (r_table + r_bytes > elf_len) continue;
+                for (u32 r = 0; r + 8 <= r_bytes; r += 8) {
+                    const u32 roff = read_le32(p + r_table + r);
+                    const u32 rinfo = read_le32(p + r_table + r + 4);
+                    if ((rinfo >> 8) != 0) continue;              // imported, later
+                    if (roff + 4 > total) continue;
+                    u32 cur = 0;
+                    for (int k = 3; k >= 0; --k)
+                        cur = (cur << 8) | bus_->iop_read8(base + roff + k);
+                    cur += base;
+                    for (int k = 0; k < 4; ++k)
+                        bus_->iop_write8(base + roff + k, (cur >> (8 * k)) & 0xFF);
+                    ++relocs;
+                }
+            }
+        }
+
+        IrxModule mod;
+        mod.name = ent.name;
+        mod.load_addr = base;
+        mod.text_addr = base;
+        mod.text_size = total;
+        mod.entry = base + (entry_vaddr - min_vaddr);
+        mod.loaded = true;
+        modules_.push_back(mod);
+
+        VSR_INFO(IOP, "IOP module %-9s elf=0x%05X base=0x%06X entry=0x%06X size=0x%05X relocs=%u",
+                 mod.name.c_str(), elf_off, base, mod.entry, total, relocs);
+        ++mapped;
+    }
+    VSR_INFO(IOP, "IOPRP300.IMG mapped %u module(s), next alloc 0x%06X",
+             mapped, next_iop_alloc_);
+    return mapped;
 }
 
 // 查找已加载模块

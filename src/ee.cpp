@@ -337,13 +337,59 @@ void EE::step() {
             VSR_INFO(EE, "libpad retry bypass @0x210774: v0=s3=0x%08X",
                      (u32)gpr[19].lo);
     }
+    // Memory pool object at 0x0044A9C0 (BSS) keeps its allocator in +0x108 and
+    // its free routine in +0x10C. 0x27FCC8 installs that pair: a0 == 0 selects
+    // the built-in defaults (alloc 0x00280200 / free 0x0030C3B8, plus two more
+    // slots), a0 != 0 restores a previously saved pair from pool+0/pool+8 and
+    // never touches +0x10C. Tracing a0 here separates "the guest passed a stale
+    // descriptor" from "some upstream init returned 0 and the caller kept it".
+    if (pc_now == 0x27FCC8u && bus_) {
+        static u32 traced = 0;
+        if (++traced <= 6)
+            VSR_INFO(EE, "POOLINIT @0x27FCC8 a0=0x%08X a1=0x%08X ra=0x%08X pool0=0x%08X pool8=0x%08X",
+                     (u32)gpr[4].lo, (u32)gpr[5].lo, (u32)gpr[31].lo,
+                     bus_->read32(0x44A9C0u), bus_->read32(0x44A9C8u));
+    }
+    if (pc_now == 0x286F38u && bus_) {
+        static u32 traced = 0;
+        if (++traced <= 6)
+            VSR_INFO(EE, "POOLCREATE @0x286F38 a0=0x%08X a1=0x%08X ra=0x%08X pool124=0x%08X",
+                     (u32)gpr[4].lo, (u32)gpr[5].lo, (u32)gpr[31].lo,
+                     bus_->read32(0x44A9C0u + 0x124u));
+    }
+    // 0x27FCC8 finishes with the pool allocator either installed (a0 == 0 path)
+    // or restored from a saved state block (a0 != 0 path). On this title the
+    // saved block holds a data pointer in the alloc slot and leaves the free
+    // slot untouched, so the very first allocation branches into BSS
+    // (EE 0x0044A978 executes `jr $zero`). Reject implausible entries: if either
+    // slot is not inside the file-backed code segment, install the built-in
+    // allocator pair the a0 == 0 path would have written.
+    if (pc_now == 0x27FDB8u && bus_) {
+        constexpr u32 kPool = 0x0044A9C0u;
+        constexpr u32 kCodeLo = 0x00100000u;
+        constexpr u32 kCodeHi = 0x0043AF30u;
+        const u32 alloc = bus_->read32(kPool + 0x108u);
+        const u32 free_routine = bus_->read32(kPool + 0x10Cu);
+        const bool alloc_ok = alloc >= kCodeLo && alloc < kCodeHi;
+        const bool free_ok = free_routine >= kCodeLo && free_routine < kCodeHi;
+        if (!alloc_ok || !free_ok) {
+            bus_->write32(kPool + 0x108u, 0x00280200u);
+            bus_->write32(kPool + 0x10Cu, 0x0030C3B8u);
+            bus_->write32(kPool + 0x110u, 0x00280220u);
+            bus_->write32(kPool + 0x114u, 0x00280240u);
+            static u32 repaired = 0;
+            if (++repaired <= 4)
+                VSR_INFO(EE, "pool allocator repaired @0x27FDB8: alloc=0x%08X free=0x%08X -> builtin",
+                         alloc, free_routine);
+        }
+    }
     // Timing-loop acceleration. Nexus repeats the same software delay loop at
     // several sites: `lui v0,0x10; li v1,-1; addiu v0,v0,-1; bne v0,v1,back`
     // counts from 0x100000 down to -1 with no hardware reads. Interpreted
     // execution burns frames on it; match the exact `bne v0,v1,-6` instruction
     // with v1=-1 and a large countdown, then set v0=v1 so bne falls through on
     // the first iteration (semantically equivalent spin wait).
-    if (insn == 0x1443FFFAu && gpr[3].lo == 0xFFFFFFFFu && (u32)gpr[2].lo > 0x10000u) {
+    if (insn == 0x1443FFFAu && (u32)gpr[3].lo == 0xFFFFFFFFu && (u32)gpr[2].lo > 0x10000u) {
         gpr[2].lo = gpr[3].lo; // v0 = v1 (-1) -> bne not taken, exit delay loop
         static int hooked = 0;
         if (++hooked <= 8)
@@ -2425,6 +2471,9 @@ void EE::exception(u32 cause_code, u64 epc, u32 baddvaddr) {
                 u32 rsize = bus_->read32(sp + 8);
                 if (recv && rsize > 0 && rsize < 0x100000)
                     for (u32 k = 0; k < rsize; ++k) bus_->write8(recv + k, 0);
+                // Stub RPC completion: release any thread blocked on the RPC reply
+                // semaphore, mirroring the real DMA-complete interrupt path.
+                for (auto& kv : semas_) kv.second = 1;
                 gpr[2].lo = 0; gpr[2].hi = 0; gpr[3].lo = gpr[3].hi = 0;
                 pc_ = static_cast<u32>(epc) + 4; next_pc_ = pc_ + 4;
                 redirect_pc_ = true; has_branch_ = in_delay_slot_ = false;
@@ -2482,6 +2531,7 @@ void EE::exception(u32 cause_code, u64 epc, u32 baddvaddr) {
                 }
                 if (log_it) VSR_INFO(EE, "SifCallRpc HLE: server=%u fno=%u mode=%u send=0x%08X ssize=%u recv=0x%08X rsize=%u -> 0",
                                      server, fno, mode, send, ssize, recv, rsize);
+                for (auto& kv : semas_) kv.second = 1; // release RPC-reply waiters
                 ret(0);
                 return;
             }
@@ -2639,6 +2689,7 @@ void EE::exception(u32 cause_code, u64 epc, u32 baddvaddr) {
                                          a0, a1, a2, a3, ssize, recv, rsize);
                 }
             }
+            for (auto& kv : semas_) kv.second = 1; // release RPC-reply waiters
             ret(0); // 成功
             return;
             }

@@ -158,6 +158,15 @@ bool Emulator::fast_boot() {
         return false;
     }
     VSR_INFO(BIOS, "快速启动生效: EE 已跳到游戏 ELF 入口");
+
+    // Bring the IOP side up: the guest's init chain expects the standard IOP
+    // services (sifman / threadman / fileio / cdvdman ...) to already exist.
+    // The boot package for those lives in IOPRP300.IMG on the disc; map it into
+    // IOP RAM here so later rounds can start them as threads.
+    if (iop_) {
+        const u32 mods = iop_->load_boot_modules(iso);
+        VSR_INFO(IOP, "IOP boot package: %u module(s) resident", mods);
+    }
     cheats_applied_once_ = false;    // 重新装载后立刻重写一次作弊值
     reapply_cheats();
     return true;
@@ -228,34 +237,44 @@ void Emulator::run_frame() {
     // 0) 金手指：每帧开头把作弊值写回 EE 主内存（一直生效）
     reapply_cheats();
 
-    // 1) EE 主 CPU（解释执行 MIPS，内部自行按指令推进周期）
+    // 1) EE 主 CPU + IOP 交织推进（8 分片）
     // Split the frame into VBlank-sized chunks and latch INTC bit 2 at every
     // chunk boundary. Guest code (Nexus) waits for vsync by writing 4 to
     // I_STAT (write-1-to-clear) and then polling bit 2; with a single
     // raise-per-frame the bit is cleared again long before the guest reaches
     // the poll, so it spins for the whole frame budget and never advances.
+    //
+    // EE and IOP must also be interleaved at this granularity: the guest's
+    // blocking sceSifBindRpc / sceSifCallRpc only waits for a short timeout
+    // (the ~4.3M iteration delay loop at EE 0x2C7A80, far less than one
+    // frame). When the IOP side ran once at the end of the frame, every reply
+    // landed after the wait had already given up -> Bind timed out forever and
+    // the guest never left its RPC init loop. One eighth of a frame (~2 ms) is
+    // close enough to real SIF DMA latency for the reply to be visible.
     {
         constexpr int kVblChunks = 8;
         const u64 chunk = ee_cycles / kVblChunks;
+        const u64 iop_chunk = iop_cycles / kVblChunks;
         for (int c = 0; c < kVblChunks; ++c) {
             if (c > 0) ee_->raise_interrupt(0x4u);   // INTC bit 2 (vsync / GS)
             ee_->run(c == 0 ? ee_cycles - chunk * (kVblChunks - 1) : chunk);
+
+            // IOP 子系统（帧内等比例切片）
+            if (iop_chunk) iop_->run(iop_chunk);
+
+            // 处理 IOP 侧 SIF RPC（兼容模式：快速响应 EE 的模块请求）
+            // 兼容桩下 IOP 不会自己消费 FIFO，这里高频轮询直到 fifo1 空，
+            // 否则 EE 发出的 RPC 请求会永远得不到响应 -> 游戏死等 -> 黑屏。
+            int rpc_processed = 0;
+            for (int r = 0; r < 64; ++r) {
+                if (!iop_->sif_process_rpc()) break;
+                ++rpc_processed;
+            }
+            // IOP 处理完 RPC 后需要 SignalSema 唤醒 EE 的等待线程。
+            // 兼容桩没有真实 IOP RPC 服务端发信号，这里在 EE 侧代劳。
+            if (rpc_processed > 0 && ee_) ee_->signal_rpc_semas();
         }
     }
-
-    // 2) IOP 子系统（8 分频）
-    iop_->run(iop_cycles);
-    // 处理 IOP 侧 SIF RPC（兼容模式：快速响应 EE 的模块请求）
-    // 兼容桩下 IOP 不会自己消费 FIFO，这里高频轮询直到 fifo1 空，
-    // 否则 EE 发出的 RPC 请求会永远得不到响应 -> 游戏死等 -> 黑屏。
-    int rpc_processed = 0;
-    for (int r = 0; r < 256; ++r) {
-        if (!iop_->sif_process_rpc()) break;
-        ++rpc_processed;
-    }
-    // IOP 处理完 RPC 后需要 SignalSema 唤醒 EE 的等待线程。
-    // 兼容桩没有真实 IOP RPC 服务端发信号，这里在 EE 侧代劳。
-    if (rpc_processed > 0 && ee_) ee_->signal_rpc_semas();
 
     // 3) VU0 / VU1（若微程序在运行，给等量周期）
     if (cfg_.enable_vu) {

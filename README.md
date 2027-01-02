@@ -28,10 +28,19 @@ retail disc does not reach its first rendered frame. Progress is tracked in
   menu. Joker/conditional codes, IOP codes and Action Replay MAX (`.max`)
   containers are not supported
 - Fast boot: parses `SYSTEM.CNF` + ELF and jumps straight to the game entry
+- IOP module layer: parses the real `IOPRP300.IMG` image (16/16 modules with
+  their base/size), walks every module's export table (865 usable entries, 0
+  out-of-range), binds the game's imports against them, and provides 127 stubbed
+  ROM kernel services (intrman, dmacman, heaplib, secrman, vblank) instead of
+  silently returning 0. Thread, SIF-IOP, RTFS, fileio, CDVD and RPC-side helpers
+  live in their own `src/iop_*.cpp` files
 
 ## What does not work yet
 
 - SIF RPC completion (EE waits forever for answers that never arrive)
+- IOP module boot: the module tables are parsed and bound, but the boot path
+  still only executes the IOP BIOS ROM - module entry points are never entered
+  yet, so the game's first SIF request dies inside the ROM loop
 - Game-side file loading from disc, module loading, VSync-synced main loop
 - Real GS packet rendering (no GP0/GIF traffic reaches the rasterizer yet)
 - No hardware renderer yet - OpenGL/Vulkan backends are in progress

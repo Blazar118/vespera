@@ -41,6 +41,7 @@ class CDVD;
 class SPU2;
 class Pad;
 class MemoryCard;
+class ISOFileSystem;
 
 // IOP 中断位（I_STAT / I_MASK）
 enum IOPIrq : u32 {
@@ -193,6 +194,13 @@ private:
     u32 next_iop_alloc_ = 0x100000;  // IOP RAM 模块加载分配指针
 
 public:
+    // Map the BIOS-side IOP boot package (IOPRP300.IMG) into IOP RAM.
+    // Every entry is a romdir record whose payload is a PS2 IRX (ELF32 mipsel);
+    // segments are placed segment-relative so modules stay position independent.
+    // Returns the number of modules mapped, 0 when the package is missing.
+    u32 load_boot_modules(ISOFileSystem& iso);
+    const std::vector<IrxModule>& modules() const { return modules_; }
+
     // SIF RPC 处理 (兼容模式下由 Emulator 帧循环驱动)
     bool sif_process_rpc();
 };
