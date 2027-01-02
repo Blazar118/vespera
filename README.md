@@ -45,9 +45,10 @@ or `cmake -B build -G "MinGW Makefiles" && cmake --build build`.
 Vespera.exe [path\to\disc.iso]
 ```
 
-or drag an ISO onto the window. You must supply your own PS2 BIOS dump
-(`bios\bios.bin`, 4 MB) - **no BIOS and no game data are included or
-distributed with this project**.
+or drag an ISO onto the window. On first run Vespera asks you to pick your PS2 BIOS
+dump and installs it into `bios\bios.bin` (later: File -> Set PS2 BIOS file... / Open
+BIOS folder). **No BIOS and no game data are included or distributed** - that is on
+purpose and will stay that way.
 
 ## Layout
 
