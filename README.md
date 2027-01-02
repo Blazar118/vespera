@@ -18,6 +18,9 @@ retail disc does not reach its first rendered frame. Progress is tracked in
 - Bus, DMAC, INTC, timers, SIF register model, CDVD/ISO9660 reader
 - GS software rasterizer (it can draw a test pattern and simple primitives)
 - SPU2 mixer, pads, memory cards
+- Memory-card save import/export: File -> Import memory card save... loads a
+  downloaded 8 MB card image (`.ps2` / `.mc2` / `.mcd`), keeping the old card as
+  `.bak`; File -> Export current memory card... writes the card out again
 - Win32 GUI: window, menus, log pane, F9 minigame easter egg
 - Fast boot: parses `SYSTEM.CNF` + ELF and jumps straight to the game entry
 
@@ -49,6 +52,12 @@ or drag an ISO onto the window. On first run Vespera asks you to pick your PS2 B
 dump and installs it into `bios\bios.bin` (later: File -> Set PS2 BIOS file... / Open
 BIOS folder). **No BIOS and no game data are included or distributed** - that is on
 purpose and will stay that way.
+
+Memory card saves live in `data\memcards\` next to the exe. To bring in a save you
+found online, use **File -> Import memory card save...** and pick the 8 MB card
+image (`.ps2`, `.mc2`, `.mcd`). The previous card is kept as
+`VesperaCard0.mc2.bak`. Single-save containers (`.psu`, `.mcs`, `.max` cheats) are
+not supported yet.
 
 ## Layout
 

@@ -16,7 +16,11 @@
 #include "vsr/sif.h"
 #include "vsr/bios.h"
 #include "vsr/logger.h"
+#include "vsr/platform.h"
 #include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <vector>
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -322,6 +326,116 @@ std::string Emulator::status_line() const {
         (unsigned long long)(iop_ ? iop_->instructions() : 0),
         iso_path_.empty() ? "无光盘" : iso_path_.c_str());
     return b;
+}
+
+// =============================================================================
+//  记忆卡镜像导入 / 导出
+//    A game save found online is almost always a raw 8 MB card image
+//    (.ps2 / .mc2 / .mcd). We simply swap it in as the backing store of
+//    card 0 (or 1), keeping the previous file as <card>.bak.
+// =============================================================================
+
+// Size of a file in bytes, or -1 when it cannot be opened.
+static long long file_size_of(const std::string& path) {
+    std::FILE* f = fopen_utf8(path, "rb");
+    if (!f) return -1;
+    if (std::fseek(f, 0, SEEK_END) != 0) { std::fclose(f); return -1; }
+    const long sz = std::ftell(f);
+    std::fclose(f);
+    return static_cast<long long>(sz);
+}
+
+// Straight byte copy (no Win32 dependency, works with UTF-8 paths).
+static bool copy_file_bytes(const std::string& src, const std::string& dst, std::string* err) {
+    std::FILE* in = fopen_utf8(src, "rb");
+    if (!in) { if (err) *err = "打不开源文件"; return false; }
+    std::FILE* out = fopen_utf8(dst, "wb");
+    if (!out) { std::fclose(in); if (err) *err = "无法写入目标文件"; return false; }
+    std::vector<u8> buf(1u << 20);
+    bool ok = true;
+    for (;;) {
+        const size_t n = std::fread(buf.data(), 1, buf.size(), in);
+        if (n == 0) break;
+        if (std::fwrite(buf.data(), 1, n, out) != n) { ok = false; break; }
+    }
+    std::fflush(out);
+    std::fclose(out);
+    std::fclose(in);
+    if (!ok && err) *err = "写入目标文件失败";
+    return ok;
+}
+
+std::string Emulator::memcard_path(int slot) const {
+    const MemoryCard* mc = (slot == 1) ? mc1_ : mc0_;
+    return mc ? mc->path() : std::string();
+}
+
+bool Emulator::import_memcard(int slot, const std::string& src, std::string* err) {
+    MemoryCard* mc = (slot == 1) ? mc1_ : mc0_;
+    if (!mc) { if (err) *err = "记忆卡未初始化"; return false; }
+
+    const long long sz = file_size_of(src);
+    if (sz < 0) { if (err) *err = "打不开这个文件"; return false; }
+    if (sz != static_cast<long long>(mc->size_bytes())) {
+        if (err) *err = "文件大小不是 8 MB，不是记忆卡镜像";
+        return false;
+    }
+
+    // Only a real card image starts with the Sony magic.
+    char magic[29] = {0};
+    {
+        std::FILE* f = fopen_utf8(src, "rb");
+        if (!f) { if (err) *err = "打不开这个文件"; return false; }
+        const size_t n = std::fread(magic, 1, 28, f);
+        std::fclose(f);
+        if (n < 28) { if (err) *err = "文件不完整"; return false; }
+    }
+    const bool has_magic = (std::memcmp(magic, "Sony PS2 Memory Card Format", 27) == 0);
+
+    const bool was_running = running();
+    if (was_running) stop();
+
+    const std::string dst = mc->path();   // 记住路径（close 会清空）
+    mc->save();
+    mc->close();
+
+    // 旧卡留一份 .bak，导错了还能回去
+    std::string dummy;
+    if (!copy_file_bytes(dst, dst + ".bak", &dummy)) {
+        VSR_WARN(MEMCARD, "旧记忆卡备份失败: %s", dummy.c_str());
+    }
+
+    std::string e2;
+    bool ok = copy_file_bytes(src, dst, &e2);
+    if (ok) {
+        ok = mc->load(dst);
+        if (!ok) e2 = "导入后无法重新打开记忆卡";
+    }
+    if (!ok) {
+        // 回滚到备份
+        std::string e3;
+        if (copy_file_bytes(dst + ".bak", dst, &e3)) mc->load(dst);
+        if (err) *err = e2;
+    }
+
+    if (was_running) start();
+    VSR_INFO(MEMCARD, "导入记忆卡: %s -> %s (%s)", src.c_str(), dst.c_str(),
+             ok ? (has_magic ? "OK" : "OK, 无标准魔数") : "失败");
+    if (ok && !has_magic) {
+        VSR_WARN(MEMCARD, "导入的镜像是 8MB 但没有 PS2 记忆卡魔数，游戏可能读不到存档");
+    }
+    return ok;
+}
+
+bool Emulator::export_memcard(int slot, const std::string& dst, std::string* err) {
+    MemoryCard* mc = (slot == 1) ? mc1_ : mc0_;
+    if (!mc) { if (err) *err = "记忆卡未初始化"; return false; }
+    const std::string src = mc->path();
+    if (src.empty()) { if (err) *err = "记忆卡还没有文件"; return false; }
+    mc->save();                     // 先把未落盘的扇区刷出去
+    if (!copy_file_bytes(src, dst, err)) return false;
+    VSR_INFO(MEMCARD, "导出记忆卡: %s -> %s", src.c_str(), dst.c_str());
+    return true;
 }
 
 // =============================================================================

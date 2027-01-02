@@ -17,6 +17,7 @@
 #include "vsr/platform.h"
 #include "vsr/pad.h"
 #include <cstdio>
+#include <cwchar>
 #include <cwctype>
 #include <algorithm>
 #include <chrono>
@@ -61,6 +62,10 @@ bool MainWindow::create(HINSTANCE hInst, const std::string& iso_arg, Emulator* e
     AppendMenuW(fileMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(fileMenu, MF_STRING, IDM_BIOS, L"设置 PS2 BIOS 文件(&B)...");
     AppendMenuW(fileMenu, MF_STRING, IDM_BIOS_DIR, L"打开 BIOS 文件夹(&D)");
+    AppendMenuW(fileMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(fileMenu, MF_STRING, IDM_MC_IMPORT, L"导入记忆卡存档(&M)...");
+    AppendMenuW(fileMenu, MF_STRING, IDM_MC_EXPORT, L"导出当前记忆卡(&E)...");
+    AppendMenuW(fileMenu, MF_STRING, IDM_MC_DIR, L"打开记忆卡文件夹(&C)");
     AppendMenuW(fileMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(fileMenu, MF_STRING, IDM_ASSOC, L"关联 .iso 文件(&A)");
     AppendMenuW(fileMenu, MF_STRING, IDM_UNASSOC, L"取消 .iso 关联(&U)");
@@ -390,6 +395,15 @@ void MainWindow::on_command(WPARAM wp) {
         break;
     case IDM_BIOS_DIR:
         open_bios_folder();
+        break;
+    case IDM_MC_IMPORT:
+        import_memcard_dialog();
+        break;
+    case IDM_MC_EXPORT:
+        export_memcard_dialog();
+        break;
+    case IDM_MC_DIR:
+        open_memcard_folder();
         break;
     case IDM_MINIGAME:
         if (mg_running_.load()) stop_minigame();
@@ -874,6 +888,114 @@ void MainWindow::open_bios_folder() {
                     L"VESPERA", MB_OK | MB_ICONWARNING);
     } else {
         VSR_INFO(GUI, "打开 BIOS 目录: %s", dir.c_str());
+    }
+}
+
+// =============================================================================
+//  记忆卡存档导入 / 导出
+//    网上下的「完美存档」几乎都是整张 8 MB 卡镜像（.ps2 / .mc2 / .mcd）。
+//    导入 = 把这张镜像当成新的记忆卡；导出 = 把当前卡拷出去。
+// =============================================================================
+void MainWindow::import_memcard_dialog() {
+    if (!emu_) return;
+
+    const int ask = MessageBoxW(hwnd_,
+        L"导入记忆卡存档\n\n"
+        L"网上下的完美存档一般是\n"
+        L"8 MB 的卡镜像文件，\n"
+        L"扩展名 .ps2 / .mc2 / .mcd。\n\n"
+        L"导入会替换当前记忆卡\n"
+        L"里的全部存档，\n"
+        L"旧卡自动备份成 .bak。\n\n"
+        L"继续吗？",
+        L"VESPERA — 导入记忆卡",
+        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1);
+    if (ask != IDYES) return;
+
+    OPENFILENAMEW ofn{};
+    wchar_t buf[MAX_PATH] = {0};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner   = hwnd_;
+    ofn.lpstrFilter = L"记忆卡镜像 (*.ps2;*.mc2;*.mcd;*.bin)\0*.ps2;*.mc2;*.mcd;*.bin\0所有文件 (*.*)\0*.*\0\0";
+    ofn.lpstrFile   = buf;
+    ofn.nMaxFile    = MAX_PATH;
+    ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    ofn.lpstrTitle  = L"选择要导入的记忆卡存档（8 MB 镜像）";
+    if (!GetOpenFileNameW(&ofn)) return;
+
+    const std::string src  = wide_to_utf8(buf);
+    const long long   size = bios_file_size(src);
+    const bool was_running = emu_->running();
+
+    std::string err;
+    if (!emu_->import_memcard(0, src, &err)) {
+        std::string msg = "导入失败。\n\n";
+        if (size >= 0) {
+            char num[128];
+            std::snprintf(num, sizeof(num), "文件大小：%.1f MB\n",
+                          static_cast<double>(size) / (1024.0 * 1024.0));
+            msg += num;
+        }
+        msg += "原因：" + err + "\n\n";
+        msg += "需要的是一整张 8 MB\n记忆卡镜像（.ps2 / .mc2）。\n"
+               "只含单个存档的 .psu /\n.mcs 文件暂时不支持。";
+        MessageBoxW(hwnd_, W(msg).c_str(), L"VESPERA — 导入失败", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    std::string ok = "记忆卡存档已导入。\n\n文件：\n" + wrap_path(file_name_only(src)) + "\n\n";
+    if (was_running) ok += "游戏已自动重启，\n进游戏就能读到存档。\n\n";
+    else ok += "启动游戏后即可\n读到下载来的存档。\n\n";
+    ok += "旧卡备份：\nVesperaCard0.mc2.bak\n"
+          "（在 data\\memcards\\ 里）";
+    MessageBoxW(hwnd_, W(ok).c_str(), L"VESPERA — 导入完成", MB_OK | MB_ICONINFORMATION);
+}
+
+void MainWindow::export_memcard_dialog() {
+    if (!emu_) return;
+
+    const std::string dir = emu_->config().data_dir + "memcards\\";
+    create_dir_utf8(dir);
+
+    OPENFILENAMEW ofn{};
+    wchar_t buf[MAX_PATH] = {0};
+    std::wcsncpy(buf, L"VesperaCard0.mc2", MAX_PATH - 1);
+    const std::wstring wdir = utf8_to_wide(dir);
+    ofn.lStructSize     = sizeof(ofn);
+    ofn.hwndOwner       = hwnd_;
+    ofn.lpstrFilter     = L"记忆卡镜像 (*.mc2)\0*.mc2\0PS2 卡镜像 (*.ps2)\0*.ps2\0所有文件 (*.*)\0*.*\0\0";
+    ofn.lpstrFile       = buf;
+    ofn.nMaxFile        = MAX_PATH;
+    ofn.lpstrInitialDir = wdir.c_str();
+    ofn.lpstrDefExt     = L"mc2";
+    ofn.Flags           = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    ofn.lpstrTitle      = L"把当前记忆卡导出为文件";
+    if (!GetSaveFileNameW(&ofn)) return;
+
+    const std::string dst = wide_to_utf8(buf);
+    std::string err;
+    if (!emu_->export_memcard(0, dst, &err)) {
+        MessageBoxW(hwnd_, (L"导出失败：" + W(err)).c_str(),
+                    L"VESPERA — 导出失败", MB_OK | MB_ICONERROR);
+        return;
+    }
+    const std::string ok = "记忆卡已导出。\n\n文件：\n" + wrap_path(file_name_only(dst)) +
+        "\n\n可以拷给别人，\n或用「导入记忆卡存档」\n随时装回来。";
+    MessageBoxW(hwnd_, W(ok).c_str(), L"VESPERA — 导出完成", MB_OK | MB_ICONINFORMATION);
+}
+
+void MainWindow::open_memcard_folder() {
+    if (!emu_) return;
+    const std::string dir = emu_->config().data_dir + "memcards\\";
+    create_dir_utf8(dir);
+    const std::wstring wdir = utf8_to_wide(dir);
+    const INT_PTR rc = reinterpret_cast<INT_PTR>(
+        ShellExecuteW(nullptr, L"open", wdir.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    if (rc <= 32) {
+        MessageBoxW(hwnd_, (L"无法打开文件夹：\n" + wdir).c_str(),
+                    L"VESPERA", MB_OK | MB_ICONWARNING);
+    } else {
+        VSR_INFO(GUI, "打开记忆卡目录: %s", dir.c_str());
     }
 }
 

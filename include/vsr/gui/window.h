@@ -105,6 +105,11 @@ private:
     void show_no_bios_help();
     bool pick_and_install_bios();               // "File -> Set BIOS file..." flow
     void open_bios_folder();                    // open <exe>\bios\ in Explorer
+    // Memory card: bring in a downloaded 8 MB save image, or write the
+    // current card out to a file.
+    void import_memcard_dialog();
+    void export_memcard_dialog();
+    void open_memcard_folder();
     void show_keymap_dialog();                  // 「控制 → 按键设置」对话框
     static LRESULT CALLBACK KeyMapProc(HWND, UINT, WPARAM, LPARAM);
     void keymap_rebuild_list(HWND hList);       // 刷新列表内容
@@ -169,7 +174,8 @@ private:
                           IDM_ABOUT = 1007, IDM_ASSOC = 1008,
                           IDM_KEYMAP = 1009, IDM_UNASSOC = 1010,
                           IDM_MINIGAME = 1011, IDM_BIOS = 1012,
-                          IDM_BIOS_DIR = 1013;
+                          IDM_BIOS_DIR = 1013, IDM_MC_IMPORT = 1014,
+                          IDM_MC_EXPORT = 1015, IDM_MC_DIR = 1016;
 
     // 按键设置对话框的控件 ID
     static constexpr int IDC_KM_LIST    = 2001;

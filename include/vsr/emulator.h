@@ -61,6 +61,14 @@ public:
     // ---- 装载 ----
     bool load_bios();
     bool mount_iso(const std::string& iso_path);
+
+    // ---- memory card images ----
+    // Replace card <slot> (0 or 1) with an external raw 8 MB image, keeping a
+    // .bak of whatever was there. Used by "File -> Import memory card save".
+    bool import_memcard(int slot, const std::string& src, std::string* err);
+    // Copy card <slot> out to a file (export / share a save).
+    bool export_memcard(int slot, const std::string& dst, std::string* err);
+    std::string memcard_path(int slot) const;
     // 快速启动（BIOS 与 ISO 就绪后，把游戏 ELF 载入并改写 EE 的 PC）。
     // 由 start() 自动调用；headless 之类的无线程场景也可单独调用。
     bool fast_boot();
