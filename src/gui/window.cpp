@@ -58,6 +58,10 @@ bool MainWindow::create(HINSTANCE hInst, const std::string& iso_arg, Emulator* e
     hMenu_ = CreateMenu();
     HMENU fileMenu = CreatePopupMenu();
     AppendMenuW(fileMenu, MF_STRING, IDM_OPEN, L"&打开 ISO...\tCtrl+O");
+    AppendMenuW(fileMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(fileMenu, MF_STRING, IDM_BIOS, L"设置 PS2 BIOS 文件(&B)...");
+    AppendMenuW(fileMenu, MF_STRING, IDM_BIOS_DIR, L"打开 BIOS 文件夹(&D)");
+    AppendMenuW(fileMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(fileMenu, MF_STRING, IDM_ASSOC, L"关联 .iso 文件(&A)");
     AppendMenuW(fileMenu, MF_STRING, IDM_UNASSOC, L"取消 .iso 关联(&U)");
     AppendMenuW(fileMenu, MF_SEPARATOR, 0, nullptr);
@@ -381,6 +385,12 @@ void MainWindow::on_command(WPARAM wp) {
         if (GetOpenFileNameW(&ofn)) open_iso(wide_to_utf8(buf));
         break;
     }
+    case IDM_BIOS:
+        pick_and_install_bios();
+        break;
+    case IDM_BIOS_DIR:
+        open_bios_folder();
+        break;
     case IDM_MINIGAME:
         if (mg_running_.load()) stop_minigame();
         else start_minigame();
@@ -699,8 +709,172 @@ void MainWindow::show_no_bios_help() {
     const std::string d = emu_ ? emu_->config().bios_dir : ".\\bios\\";
     const std::string msg =
         "没找到 PS2 BIOS。\n\n请把 BIOS 文件（2MB 或 4MB，例如 scph10000.bin）放到：\n" + d +
-        "\n\n然后重新打开 ISO。BIOS 只用于引导，模拟器本身不含任何 BIOS 内容。";
+        "\n\n或者用菜单「文件 → 设置 PS2 BIOS 文件...」直接选择文件。\n\n"
+        "BIOS 只用于引导，模拟器本身不含任何 BIOS 内容。";
     MessageBoxW(hwnd_, W(msg).c_str(), L"VESPERA — 缺少 BIOS", MB_OK | MB_ICONWARNING);
+}
+
+// =============================================================================
+//  BIOS setup
+//  A first-time user has no idea where a BIOS dump is supposed to live, so the
+//  startup path asks for the file instead of just reporting it missing.
+//  The picked file is copied into <exe>\bios\bios.bin (a name the search list
+//  already accepts), which keeps the emulator "green"/portable.
+// =============================================================================
+static long long bios_file_size(const std::string& path) {
+    std::FILE* f = fopen_utf8(path, "rb");
+    if (!f) return -1;
+    std::fseek(f, 0, SEEK_END);
+    const long long sz = static_cast<long long>(std::ftell(f));
+    std::fclose(f);
+    return sz;
+}
+
+static std::string file_name_only(const std::string& p) {
+    const size_t sep = p.find_last_of("\\/");
+    return sep == std::string::npos ? p : p.substr(sep + 1);
+}
+
+static bool bios_size_ok(long long sz) {
+    return sz == 2LL * 1024 * 1024 || sz == 4LL * 1024 * 1024;
+}
+
+// MessageBox does not wrap long paths, so break them on separators first.
+static std::string wrap_path(const std::string& s, size_t n = 52) {
+    std::string out;
+    size_t i = 0;
+    while (i < s.size()) {
+        size_t take = std::min(n, s.size() - i);
+        if (i + take < s.size()) {
+            const size_t sep = s.rfind('\\', i + take);
+            if (sep != std::string::npos && sep + 1 > i) take = sep + 1 - i;
+        }
+        out += s.substr(i, take);
+        i += take;
+        if (i < s.size()) out += '\n';
+    }
+    return out;
+}
+
+bool MainWindow::prompt_bios_on_startup() {
+    if (!emu_) return false;
+    if (emu_->config().find_bios()) {      // already installed from an earlier run
+        emu_->load_bios();
+        return true;
+    }
+
+    const std::wstring text =
+        L"需要 PS2 BIOS\n"
+        L"才能引导游戏。\n\n"
+        L"模拟器不含 BIOS，\n"
+        L"请自备 2MB / 4MB\n"
+        L"的 .bin 或 .rom。\n\n"
+        L"现在就选择吗？\n\n"
+        L"选「否」也行，\n"
+        L"之后在「文件 →\n"
+        L"设置 PS2 BIOS」\n"
+        L"里添加。";
+    const int r = MessageBoxW(hwnd_, text.c_str(),
+                              L"VESPERA — 首次运行",
+                              MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON1);
+    if (r == IDYES) {
+        if (pick_and_install_bios()) return true;
+        show_no_bios_help();
+        return false;
+    }
+    VSR_INFO(GUI, "用户跳过了 BIOS 设置，可在菜单里随时添加");
+    return false;
+}
+
+bool MainWindow::pick_and_install_bios() {
+    if (!emu_) return false;
+
+    OPENFILENAMEW ofn{};
+    wchar_t buf[MAX_PATH] = {0};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = hwnd_;
+    ofn.lpstrFilter = L"PS2 BIOS 镜像 (*.bin;*.rom)\0*.bin;*.rom\0所有文件 (*.*)\0*.*\0\0";
+    ofn.lpstrFile = buf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    ofn.lpstrTitle = L"选择 PS2 BIOS 文件（2MB 或 4MB）";
+    if (!GetOpenFileNameW(&ofn)) return false;
+
+    const std::string src = wide_to_utf8(buf);
+    const long long sz = bios_file_size(src);
+    if (!bios_size_ok(sz)) {
+        std::string msg;
+        if (sz < 0) {
+            msg = "无法读取文件：\n" + wrap_path(src);
+        } else {
+            char num[128];
+            std::snprintf(num, sizeof(num), "大小：%lld 字节（%.2f MB）\n\n",
+                          sz, static_cast<double>(sz) / (1024.0 * 1024.0));
+            msg = std::string("这不是有效的 PS2 BIOS。\n\n") + num +
+                  "必须是 2MB 或 4MB。\n\n文件：" + file_name_only(src);
+        }
+        MessageBoxW(hwnd_, W(msg).c_str(),
+                    L"VESPERA — BIOS 文件无效", MB_OK | MB_ICONERROR);
+        VSR_ERROR(GUI, "BIOS 尺寸无效: %s (%lld)", src.c_str(), sz);
+        return false;
+    }
+
+    // Copy into the portable bios folder unless the user already put it there.
+    const std::string dir = emu_->config().bios_dir;
+    const std::string dst = dir + "bios.bin";
+    create_dir_utf8(dir);
+    std::wstring wsrc = utf8_to_wide(src), wdst = utf8_to_wide(dst);
+    bool copied = false;
+    if (wsrc != wdst) {
+        copied = CopyFileW(wsrc.c_str(), wdst.c_str(), FALSE) != 0;
+        if (!copied) {
+            const std::string msg = "复制 BIOS 到模拟器目录失败。\n\n"
+                "可以直接把文件放进「文件 → 打开 BIOS 文件夹」，\n"
+                "或手动放到模拟器目录下的 bios\\ 里。";
+            MessageBoxW(hwnd_, W(msg).c_str(), L"VESPERA — 复制失败", MB_OK | MB_ICONERROR);
+            VSR_ERROR(GUI, "复制 BIOS 失败: %s -> %s", src.c_str(), dst.c_str());
+            return false;
+        }
+    }
+
+    if (!emu_->load_bios()) {
+        MessageBoxW(hwnd_, L"BIOS 文件已就位，但装载失败，请查看日志。",
+                    L"VESPERA — BIOS 装载失败", MB_OK | MB_ICONERROR);
+        return false;
+    }
+
+    const std::string ok = "PS2 BIOS 已就绪。\n\n"
+        "位置：模拟器目录\n"
+        "      bios\\bios.bin\n"
+        "大小：" + std::to_string(sz / (1024 * 1024)) + " MB\n\n"
+        "以后可在「文件 →\n"
+        "打开 BIOS 文件夹」\n"
+        "里查看。";
+    MessageBoxW(hwnd_, W(ok).c_str(), L"VESPERA — BIOS 设置完成",
+                MB_OK | MB_ICONINFORMATION);
+    VSR_INFO(GUI, "BIOS 已安装: %s (%lld 字节)", (copied ? dst : src).c_str(), sz);
+
+    // If a game was already running without a BIOS, restart it now.
+    if (emu_->running()) {
+        emu_->stop();
+        if (!iso_arg_.empty()) open_iso(iso_arg_);
+    }
+    return true;
+}
+
+void MainWindow::open_bios_folder() {
+    if (!emu_) return;
+    const std::string dir = emu_->config().bios_dir;
+    create_dir_utf8(dir);
+    const std::wstring wdir = utf8_to_wide(dir);
+    const INT_PTR rc = reinterpret_cast<INT_PTR>(
+        ShellExecuteW(nullptr, L"open", wdir.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    if (rc <= 32) {
+        MessageBoxW(hwnd_, (L"无法打开文件夹：\n" + wdir).c_str(),
+                    L"VESPERA", MB_OK | MB_ICONWARNING);
+    } else {
+        VSR_INFO(GUI, "打开 BIOS 目录: %s", dir.c_str());
+    }
 }
 
 void MainWindow::destroy() {

@@ -95,6 +95,10 @@ std::string exe_dir() {
 } // namespace
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int) {
+    // Make the process DPI aware: otherwise dialogs get sized with 96-dpi
+    // metrics while the font is rendered at the desktop scale, and every
+    // message box ends up too narrow for its own text.
+    SetProcessDPIAware();
     // 用 UTF-8 参数版本（宽字符），保证中文路径也能打开
     int argc = 0;
     LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -140,10 +144,15 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int) {
     // ---- 建窗口 ----
     // 测试图案模式不加载任何 ISO，纯验证 framebuffer -> 窗口显示链路
     vsr::MainWindow win;
-    if (!win.create(hInst, (cmd.test_pattern || cmd.minigame) ? std::string() : cmd.iso, &emu)) {
+    if (!win.create(hInst, std::string(), &emu)) {
         MessageBoxW(nullptr, L"无法创建主窗口。", L"VESPERA", MB_OK | MB_ICONERROR);
         return 1;
     }
+    // First run: window exists now, so the BIOS picker gets a proper owner and a
+    // double-clicked ISO is only opened after a BIOS is available.
+    if (!has_bios) win.prompt_bios_on_startup();
+    if (!cmd.test_pattern && !cmd.minigame && !cmd.iso.empty()) win.open_iso(cmd.iso);
+
     if (cmd.test_pattern) {
         win.show_test_pattern();
         VSR_INFO(GUI, "显示通路自测：已注入彩条测试图");
@@ -154,10 +163,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int) {
     }
 
     // 缺 BIOS 时给一次友好提示（不阻断，用户放好 BIOS 后可重新打开 ISO）
-    if (!has_bios && !cmd.iso.empty()) {
-        // 让窗口先显示出来，再弹提示
-    }
-
     const int ret = win.message_loop();
 
     win.destroy();

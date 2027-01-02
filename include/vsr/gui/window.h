@@ -65,6 +65,11 @@ public:
     void stop_minigame();
     bool minigame_active() const { return mg_running_.load(); }
 
+    // First-run BIOS setup. If no BIOS is present, asks the user to pick a
+    // 2 MB / 4 MB dump, validates it and copies it into <exe>\bios\bios.bin.
+    // Returns true when a usable BIOS is installed (or already present).
+    bool prompt_bios_on_startup();
+
     HWND hwnd() const { return hwnd_; }
 
 private:
@@ -98,6 +103,8 @@ private:
     void register_iso_association();
     void show_about();
     void show_no_bios_help();
+    bool pick_and_install_bios();               // "File -> Set BIOS file..." flow
+    void open_bios_folder();                    // open <exe>\bios\ in Explorer
     void show_keymap_dialog();                  // 「控制 → 按键设置」对话框
     static LRESULT CALLBACK KeyMapProc(HWND, UINT, WPARAM, LPARAM);
     void keymap_rebuild_list(HWND hList);       // 刷新列表内容
@@ -161,7 +168,8 @@ private:
                           IDM_LOG = 1005, IDM_FULLSCREEN = 1006,
                           IDM_ABOUT = 1007, IDM_ASSOC = 1008,
                           IDM_KEYMAP = 1009, IDM_UNASSOC = 1010,
-                          IDM_MINIGAME = 1011;
+                          IDM_MINIGAME = 1011, IDM_BIOS = 1012,
+                          IDM_BIOS_DIR = 1013;
 
     // 按键设置对话框的控件 ID
     static constexpr int IDC_KM_LIST    = 2001;
